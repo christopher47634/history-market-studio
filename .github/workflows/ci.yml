@@ -39,11 +39,20 @@ jobs:
       - run: npm run test:input
       - run: npx playwright install --with-deps firefox webkit
       - name: Start dev server
+        if: ${{ !cancelled() }}
         run: |
           npx vite --port 4174 --strictPort > vite.log 2>&1 &
           for i in $(seq 1 60); do curl -sf http://localhost:4174/ >/dev/null && break; sleep 1; done
       - run: npm run test:app
       - run: npm run test:lab
       - run: npm run test:cross
+        if: ${{ !cancelled() }}
       - if: failure()
         run: cat vite.log || true
+      # test:cross 失败时的截图（结果列表另写在本次运行的 Summary 页）
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-browser-screenshots
+          path: output/cross-shots/
+          if-no-files-found: ignore
