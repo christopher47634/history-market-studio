@@ -5,9 +5,9 @@ import { figureById, loadFigure } from "../data.js";
 import { buildScene, readingOrder, LEVELS, candleOf, valueAt } from "./scene.js";
 import { LifeChart } from "./LifeChart.jsx";
 import { AtlasBackdrop } from "./Atlas.jsx";
+import { release as releaseHeld } from "./hold.js";
 import { Picker } from "./Picker.jsx";
 import { Reader } from "./Reader.jsx";
-import { RolesView } from "./RolesView.jsx";
 import { CommandPalette } from "./Command.jsx";
 import { AnimatedNumber, Segmented } from "./bits.jsx";
 import { nodeDetail } from "./detail.js";
@@ -182,6 +182,43 @@ function chartSummary(scene) {
   }).join("；");
 }
 
+// 角色页（连同只有它用的 Motion，压缩后约 41KB）按需导入：首屏走势页不再等它下载、解析。
+// 首屏空闲后（省流量时不）预取，光标移到顶栏「走势 / 角色」上也预取，所以点过去时通常已经在了。
+// 失败不缓存成永久失败：按 1s / 2s / 4s 重试三次，还不行给「重新载入」（和 LifeChart 的 ECharts 一样）。
+let rolesModule = null;
+let rolesPromise = null;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+function loadRoles() {
+  return (rolesPromise ??= (async () => {
+    for (let i = 0; ; i++) {
+      try { return (rolesModule = await import("./RolesView.jsx")); }
+      catch (e) { if (i >= 3) throw e; await wait(1000 * 2 ** i); }
+    }
+  })().catch((e) => { rolesPromise = null; throw e; }));
+}
+const prefetchRoles = () => { if (!rolesModule) loadRoles().catch(() => {}); };
+
+function Roles(props) {
+  const [mod, setMod] = useState(rolesModule);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (mod) return;
+    let alive = true;
+    loadRoles().then((m) => alive && setMod(m), () => alive && setFailed(true));
+    return () => { alive = false; };
+  }, [mod]);
+  if (mod) return <mod.RolesView {...props} />;
+  return (
+    <div className="v3-chart__loading v3-roles-wait" role={failed ? "alert" : undefined} aria-busy={!failed}>
+      {failed ? (
+        <>角色页没加载下来，网络可能抖了一下（已自动重试过几次）<button type="button" className="v3-btn" onClick={() => location.reload()}>重新载入</button></>
+      ) : (
+        <><svg viewBox="0 0 420 120" aria-hidden="true"><path pathLength="1" d="M2 112 C40 110 62 100 92 92 S140 58 170 64 S214 96 236 80 S280 24 312 30 S370 14 418 10" /></svg>正在载入角色</>
+      )}
+    </div>
+  );
+}
+
 // 「角色」页的地址是 ?view=roles（早先的 ?view=index 也认）。
 // 背景舆图跟哪一年：光标所在节点 → 固定的节点 → 第一个人的巅峰那年。
 const atlasYear = (scene, node) => node?.year ?? (scene?.people[0] ? scene.people[0].figure.born.year + scene.people[0].figure.peak.age : null);
@@ -202,6 +239,10 @@ export function App() {
   const [view, setView] = useState({ level: LEVELS[0], window: [0, 1] });
   const chart = useRef(null);
   const chartBox = useRef(null);
+  const [chartUp, setChartUp] = useState(false); // 走势图画出来以后背景舆图才开始下载（Atlas.jsx）
+  // 慢网络下宋体和头像也等这一刻（hold.js）。同步放行：图表随后第一次画时读到的已经是完整字体栈。
+  const onChartReady = useCallback(() => { releaseHeld(); setChartUp(true); }, []);
+  useEffect(() => { if (page !== "chart") releaseHeld(); }, [page]); // 角色页没有走势图可等
 
   useEffect(() => {
     const sync = () => setThemeKey(themeFromHash());
@@ -226,11 +267,17 @@ export function App() {
       scrollTo({ top: 0 });
     };
     // 两页之间用 View Transitions 过渡：旧页模糊淡出、新页上浮。不支持或减少动效时直接切。
-    if ("startViewTransition" in document && !matchMedia("(prefers-reduced-motion: reduce)").matches && !document.hidden) {
-      const t = document.startViewTransition(() => flushSync(apply));
-      t.ready.catch(() => {});
-      t.finished.catch(() => {});
-    } else apply();
+    const swap = () => {
+      if ("startViewTransition" in document && !matchMedia("(prefers-reduced-motion: reduce)").matches && !document.hidden) {
+        const t = document.startViewTransition(() => flushSync(apply));
+        t.ready.catch(() => {});
+        t.finished.catch(() => {});
+      } else apply();
+    };
+    // 角色页的代码还没到：最多等 300ms 再切，过渡截到的就是角色页本身；网络慢就先切过去，页内显示载入中。
+    // 等的这一会儿要是已经点了返回（地址不再是角色页），就不切了。
+    if (next === "roles" && !rolesModule) Promise.race([loadRoles(), wait(300)]).catch(() => {}).then(() => viewFromUrl() === "roles" && swap());
+    else swap();
   }, []);
   // 用 layout effect：子组件（图表）的普通 effect 会先于父组件执行，若这里也用普通 effect，
   // 图表切主题时读到的还是旧主题的颜色（朱砂切回玉衡会画出浅色网格和白边）。
@@ -350,6 +397,17 @@ export function App() {
     share: () => share(true),
   };
 
+  // 首屏都下载完（load）、浏览器空闲时预取角色页，不和首屏抢带宽；省流量时只在真要去角色页时才下载。
+  useEffect(() => {
+    if (navigator.connection?.saveData) return;
+    const idle = window.requestIdleCallback ?? ((fn) => setTimeout(fn, 600));
+    const cancel = window.cancelIdleCallback ?? clearTimeout;
+    let id;
+    const go = () => { id = idle(prefetchRoles, { timeout: 2000 }); };
+    if (document.readyState === "complete") go(); else addEventListener("load", go, { once: true });
+    return () => { removeEventListener("load", go); cancel(id); };
+  }, []);
+
   // 页面往下滚以后，顶栏的玻璃显出来、收紧一点（停在顶上时是透明的，不跟内容抢）。
   useEffect(() => {
     const on = () => document.documentElement.toggleAttribute("data-scrolled", scrollY > 8);
@@ -375,7 +433,7 @@ export function App() {
           <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 23 11 15l5 5 6-9 6 6" /><circle cx="22" cy="11" r="2.2" /></svg>
           <span><b>历史行情局</b><small>HISTORY · MARKET</small></span>
         </a>
-        <nav className="v3-bar__nav" aria-label="页面">
+        <nav className="v3-bar__nav" aria-label="页面" onPointerEnter={prefetchRoles} onFocus={prefetchRoles}>
           <Segmented label="页面" className="lg" value={page} onChange={(v) => openPage(v)} options={[{ value: "chart", label: "走势", hint: "人生走势与对比" }, { value: "roles", label: "角色", hint: "按板块和搜索找人，看角色卡，挑人对比" }]} />
         </nav>
         <div className="v3-bar__tools">
@@ -394,7 +452,7 @@ export function App() {
     <div className="v3-shell">
 
       {page === "roles" ? (
-        <RolesView current={ids} onCompare={(left, right) => openPage("chart", { left, right })} />
+        <Roles current={ids} onCompare={(left, right) => openPage("chart", { left, right })} />
       ) : (<>
       <section className="v3-intro rise" style={{ "--d": 0 }}>
         <h1>一个人的一生，画成一张走势</h1>
@@ -430,8 +488,8 @@ export function App() {
           </div>
           {scene && <p className="v3-sr" id="v3-chart-summary">{chartSummary(scene)}</p>}
           <div className="v3-chart__stage" ref={chartBox}>
-            <AtlasBackdrop year={atlasYear(scene, hover?.node ?? pin)} />
-            {scene ? <LifeChart ref={chart} scene={scene} mode={mode} theme={themeKey} pinned={pin} onHover={onHover} onPin={onPin} onView={setView} initialWindow={initialWindow} /> : <div className="v3-chart__loading"><svg viewBox="0 0 420 120" aria-hidden="true"><path pathLength="1" d="M2 112 C40 110 62 100 92 92 S140 58 170 64 S214 96 236 80 S280 24 312 30 S370 14 418 10" /></svg>正在排列人生节点</div>}
+            <AtlasBackdrop year={atlasYear(scene, hover?.node ?? pin)} armed={chartUp} />
+            {scene ? <LifeChart ref={chart} scene={scene} mode={mode} theme={themeKey} pinned={pin} onHover={onHover} onPin={onPin} onView={setView} onReady={onChartReady} initialWindow={initialWindow} /> : <div className="v3-chart__loading"><svg viewBox="0 0 420 120" aria-hidden="true"><path pathLength="1" d="M2 112 C40 110 62 100 92 92 S140 58 170 64 S214 96 236 80 S280 24 312 30 S370 14 418 10" /></svg>正在排列人生节点</div>}
             <Legend scene={scene} level={view.level} mode={mode} node={onChart(scene, hover?.node) ?? pin} live={!!onChart(scene, hover?.node)} />
             <Dock hover={hover} pinned={pin} scene={scene} level={view.level} mode={mode} />
           </div>

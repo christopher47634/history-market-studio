@@ -24,6 +24,19 @@ const historyApiPlugin = () => ({
   },
 });
 
+// 地图 iframe 用 /atlas/（Atlas.jsx）：线上 Vercel / Cloudflare 会给目录配 index.html，开发服务器不会，
+// 会退回整站的 index.html，整个应用在 null 源的沙箱里再起一遍，模块和字体全被 CORS 拦下（test:cross 的「没有脚本报错」）。
+const atlasDirIndex = () => ({
+  name: "atlas-dir-index",
+  apply: "serve",
+  configureServer(server) {
+    server.middlewares.use((req, _res, next) => {
+      if (/^\/atlas\/(\?|$)/.test(req.url ?? "")) req.url = req.url.replace("/atlas/", "/atlas/index.html");
+      next();
+    });
+  },
+});
+
 // 首屏默认显示 毛泽东 × 周恩来（见 src/v3/App.jsx 的 initialIds）。这两人的数据和角色包原本要等主程序跑完才开始请求，
 // 构建时把它们的带哈希文件名写进 HTML 预加载，和 JS 并行下载，走势图不再干等网络。
 const FIRST_SCREEN = ["maozedong", "zhouenlai"];
@@ -41,6 +54,9 @@ const firstScreenPreload = () => ({
       }
       const roles = files.find((f) => /^assets\/roles\.generated-[\w-]+\.js$/.test(f));
       if (roles) tags.push({ tag: "link", attrs: { rel: "modulepreload", href: `/${roles}`, crossorigin: "" }, injectTo: "head" });
+      // ECharts 在 LifeChart 里按需导入（主程序不等它），但首屏一定要用：照样从第一刻开始下载。
+      // 会有两个 echarts-*.js：src/v3/echarts.js 这层很小的壳，和 node_modules 里的 ECharts 本体，都预加载。
+      for (const f of files.filter((f) => /^assets\/echarts-[\w-]+\.js$/.test(f))) tags.push({ tag: "link", attrs: { rel: "modulepreload", href: `/${f}`, crossorigin: "" }, injectTo: "head" });
       return tags;
     },
   },
@@ -84,5 +100,5 @@ export default defineConfig({
       clientFiles: ["./src/main.jsx"],
     },
   },
-  plugins: [historyApiPlugin(), react(), firstScreenPreload()],
+  plugins: [historyApiPlugin(), atlasDirIndex(), react(), firstScreenPreload()],
 });

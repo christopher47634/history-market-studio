@@ -9,13 +9,16 @@ const LAST = 2026;
 
 const yearText = (y) => (y < 0 ? `前 ${-y}` : `${y}`);
 
-export function AtlasBackdrop({ year }) {
+export function AtlasBackdrop({ year, armed }) {
   const frame = useRef(null);
   const sent = useRef(null);
   const [ready, setReady] = useState(false);
   // 首屏先把走势画出来：浏览器空闲下来再开始下载地图（约 1MB 压缩后），不和人物数据、字体抢带宽。
+  // 只等空闲不够：主程序等 ECharts 下载时主线程本来就闲着，地图会跟 ECharts 抢带宽、把走势图拖晚 1 秒多（慢 4G 实测）。
+  // 所以要等走势图画出来（armed，LifeChart 的 onReady）再开始等空闲。
   const [mounted, setMounted] = useState(false);
   useEffect(() => {
+    if (!armed || mounted) return;
     // 地图只是底色，整套约 1.5MB（压缩后）。用户开了省流量或网络是 2G/3G 时不下载，走势照常显示。
     const net = navigator.connection;
     if (net && (net.saveData || /(^|-)(2g|3g)$/.test(net.effectiveType ?? ""))) return;
@@ -23,7 +26,7 @@ export function AtlasBackdrop({ year }) {
     const cancel = window.cancelIdleCallback ?? clearTimeout;
     const id = idle(() => setMounted(true), { timeout: 2000 });
     return () => cancel(id);
-  }, []);
+  }, [armed, mounted]);
 
   useEffect(() => {
     const onMessage = (e) => {

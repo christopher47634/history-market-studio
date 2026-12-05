@@ -8,9 +8,12 @@
 
 ## 首屏性能约定（2026-11-03）
 
-- 首屏默认 毛泽东 × 周恩来。`scripts/first-screen-chars.mjs` 抓首屏实际显示的字 → `pipeline/first-screen.txt`，`pipeline/fonts.py` 把这些字单独做成第 0 片并在 index.html 预加载；改了首屏界面文字或默认人物后要重抓再重跑 fonts.py。
+- 首屏默认 毛泽东 × 周恩来。`scripts/first-screen-chars.mjs` 抓首屏实际显示的字 → `pipeline/first-screen.txt`，`pipeline/fonts.py` 把这些字单独做成第 0 片；改了首屏界面文字或默认人物后要重抓再重跑 fonts.py。第 0 片（约 170KB）不再预加载（2026-12-04 实测：慢 4G 下预加载让它和主程序脚本抢带宽，走势图晚出约 1 秒），页面用到时再下，fonts.py 会删掉旧的预加载链接。
+- ECharts 在 LifeChart 里按需导入，主程序不等它；`firstScreenPreload` 照样 modulepreload，下载从第一刻开始。导入失败按 1/2/4s 重试，再不行图表区给「重新载入」。
 - `vite.config.mjs` 的 `firstScreenPreload` 在构建时预加载默认两人的数据 JSON 和角色包；改默认人物要同步 `FIRST_SCREEN`。
 - 首屏渲染期间不要同步读布局（offsetWidth / scrollWidth / getComputedStyle）：页面滚动条（glowscroll.js）、横向滚动渐隐、液态玻璃折射（liquid.js）都推迟到 load 之后的空闲时段或交给 ResizeObserver 首次回调。
+- 角色页（RolesView 和只有它用的 Motion）在 App.jsx 的 Roles 里按需导入，首屏不下载；load 之后空闲时预取（省流量时不），光标移到顶栏页面切换上也预取。切到角色页最多等 300ms 再起页面过渡。失败的处理和 ECharts 一样。别在首屏会加载的模块里直接 import RolesView 或 motion，不然又被打回主包。
+- 慢网络下（省流量、2G / 3G，或主程序开始执行时页面已等了 2.5 秒以上）首屏的思源宋体第 0 片和行情卡头像等走势图画出来再下载（src/v3/hold.js，`:root[data-hold-serif]`），和背景舆图的 armed 一样挂在 LifeChart 的 onReady 上；离开走势页或 10 秒兜底也放行。快网络不受影响。慢 4G 实测走势图提早约 0.3 秒，代价是宋体晚约 1.3 秒、头像晚约 1.8 秒。
 - 疆域地图在省流量 / 2G / 3G 时不加载。Cloudflare 的响应头在 `public/_headers`，和 `vercel.json` 保持一致。
 - 测量：4G（9Mbps/150ms）+ CPU 4 倍降速下，首次加载 1.86MB → 0.78MB，走势图出现约 3.1s → 2.4s（中位数）。
 ## 2026-11-02 大陆发布口径（用户要求）

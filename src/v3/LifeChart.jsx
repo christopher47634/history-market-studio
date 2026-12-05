@@ -2,9 +2,23 @@
 // 交互照看盘软件做：十字光标按列吸附（不必压中小点）、横线吸到当时的势、两条轴上各有读数牌，
 // K 线下面带一个涨跌副图；放大后纵轴随视窗自动适配。卡片、信息栏、阅读面板在 React 里。
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import echarts from "./echarts.js";
 import { LEVELS, LEVEL_SPAN, levelOf, visibleNodes, labelBudget, candles, nearest, yRange } from "./scene.js";
 import { eraFonts } from "./eras.js";
+
+// ECharts（压缩后约 210KB，首屏最大的一个包）按需导入：主程序不再等它下完才执行，行情卡、阅读面板先画出来，
+// 图表区先放骨架线，它到了再画图。下载仍在 HTML 里 modulepreload（vite.config 的 firstScreenPreload），从第一刻就开始，不会更晚。
+// 失败不缓存成永久失败：按 1s / 2s / 4s 重试三次，还不行在图表区给「重新载入」。
+let echarts = null;
+let echartsPromise = null;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+function loadEcharts() {
+  return (echartsPromise ??= (async () => {
+    for (let i = 0; ; i++) {
+      try { return (echarts = (await import("./echarts.js")).default); }
+      catch (e) { if (i >= 3) throw e; await wait(1000 * 2 ** i); }
+    }
+  })().catch((e) => { echartsPromise = null; throw e; }));
+}
 
 const TIER_LINES = [[95, "天下共主"], [85, "一方之主"], [70, "重臣主帅"], [55, "方面名家"], [40, "成名"], [25, "初起"]];
 
@@ -326,11 +340,12 @@ function primeFonts(scene, level, window, width) {
   }
 }
 
-export const LifeChart = forwardRef(function LifeChart({ scene, mode, theme, pinned, onHover, onPin, onView, initialWindow }, ref) {
+export const LifeChart = forwardRef(function LifeChart({ scene, mode, theme, pinned, onHover, onPin, onView, onReady, initialWindow }, ref) {
   const box = useRef(null);
   const chart = useRef(null);
   const state = useRef({ window: null, level: null, dots: [], first: true, T: null, hover: null, mouse: null, down: null, dragging: false });
   const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   const range = () => [scene.lifeStart - 1, scene.endX + 0.5];
   const render = (first = false) => {
@@ -363,12 +378,19 @@ export const LifeChart = forwardRef(function LifeChart({ scene, mode, theme, pin
   };
 
   useEffect(() => {
-    const c = echarts.init(box.current, null, { renderer: "canvas" });
-    chart.current = c;
-    const ro = new ResizeObserver(() => { c.resize(); if (state.current.window) render(); });
-    ro.observe(box.current);
-    setReady(true);
-    return () => { ro.disconnect(); c.dispose(); chart.current = null; };
+    let alive = true, c = null, ro = null;
+    const start = () => {
+      if (!alive) return;
+      c = echarts.init(box.current, null, { renderer: "canvas" });
+      chart.current = c;
+      ro = new ResizeObserver(() => { c.resize(); if (state.current.window) render(); });
+      ro.observe(box.current);
+      setReady(true);
+      onReady?.(); // App 等这一刻才放背景舆图开始下载（Atlas.jsx）
+    };
+    if (echarts) start();
+    else loadEcharts().then(start, () => alive && setFailed(true));
+    return () => { alive = false; ro?.disconnect(); c?.dispose(); chart.current = null; };
   }, []);
 
   // 换人或换轴：重置视窗，主线重新画一遍。
@@ -502,6 +524,7 @@ export const LifeChart = forwardRef(function LifeChart({ scene, mode, theme, pin
     zoomToLevel(key, anchor) {
       const [lo, hi] = range();
       const w = state.current.window;
+      if (!w) return; // 图表程序还没到
       if (key === "overview") return setWindow([lo, hi]);
       const span = LEVEL_SPAN[key];
       const inLife = anchor && anchor.x <= scene.lifeEnd;
@@ -515,7 +538,7 @@ export const LifeChart = forwardRef(function LifeChart({ scene, mode, theme, pin
     // 节点不在视窗里就平移过去（保持当前缩放）。
     reveal(n) {
       const w = state.current.window;
-      if (n.x >= w[0] && n.x <= w[1]) return;
+      if (!w || (n.x >= w[0] && n.x <= w[1])) return;
       const span = w[1] - w[0];
       setWindow([n.x - span / 2, n.x + span / 2]);
     },
@@ -524,7 +547,21 @@ export const LifeChart = forwardRef(function LifeChart({ scene, mode, theme, pin
   };
   useImperativeHandle(ref, () => api);
 
-  return <div ref={box} className="v3-chart-canvas" role="img" aria-label="人生走势图：滚轮缩放，拖动平移，十字光标按列吸附，点击固定节点；完整数据见「文字版」" aria-describedby="v3-chart-summary" />;
+  return (
+    <>
+      {/* 图表程序到之前：和 App 里等人物数据时同一条骨架线，画面不跳。 */}
+      {!ready && (
+        <div className="v3-chart__loading" role={failed ? "alert" : undefined}>
+          {failed ? (
+            <>走势图没加载下来，网络可能抖了一下（已自动重试过几次）<button type="button" className="v3-btn" onClick={() => location.reload()}>重新载入</button></>
+          ) : (
+            <><svg viewBox="0 0 420 120" aria-hidden="true"><path pathLength="1" d="M2 112 C40 110 62 100 92 92 S140 58 170 64 S214 96 236 80 S280 24 312 30 S370 14 418 10" /></svg>正在排列人生节点</>
+          )}
+        </div>
+      )}
+      <div ref={box} className="v3-chart-canvas" role="img" aria-label="人生走势图：滚轮缩放，拖动平移，十字光标按列吸附，点击固定节点；完整数据见「文字版」" aria-describedby="v3-chart-summary" />
+    </>
+  );
 });
 
 export { LEVELS };

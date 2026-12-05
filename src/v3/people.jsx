@@ -2,6 +2,7 @@
 // 角色页、走势页的行情卡、⌘K 搜索面板、选人下拉都用同一份。
 import { useEffect, useState } from "react";
 import rolesUrl from "../v2/roles.generated.js?url";
+import { useHeld } from "./hold.js";
 
 // 角色数据单独成包（约 150KB），第一次用到时才下载；之后各处共享同一个 Promise。
 // 10-20 修：原来下载失败一次就把结果记成空表、再也不重试，整站头像和简介都退成姓氏字章，直到刷新（国内连 Vercel 偶发失败很常见）。
@@ -18,7 +19,9 @@ let attempt = 0;
 async function importRoles() {
   let last;
   for (let i = 0; i < 4; i++) {
-    try { return (await import(/* @vite-ignore */ attempt++ ? `${rolesUrl}?retry=${attempt}` : rolesUrl)).default; }
+    // 地址先算好再 import：写成 import(a ? b : c) 时转译会把 @vite-ignore 注释挪走，开发服务器每次都报「无法分析」警告。
+    const url = attempt++ ? `${rolesUrl}?retry=${attempt}` : rolesUrl;
+    try { return (await import(/* @vite-ignore */ url)).default; }
     catch (e) { last = e; if (i < 3) await wait(1000 * 2 ** i); }
   }
   throw last;
@@ -77,19 +80,20 @@ export function Avatar({ f, role, size = "sm", vt, className = "" }) {
   const [fail, setFail] = useState(0);
   const [waiting, setWaiting] = useState(false);
   useEffect(() => { setFail(0); setWaiting(false); }, [role?.img?.src]);
+  const held = useHeld(); // 慢网络下等走势图先画出来（hold.js），先显示骨架
   const onError = () => {
     if (fail >= 2) { setFail(3); return; }
     setWaiting(true);
     setTimeout(() => { setFail((n) => n + 1); setWaiting(false); }, fail ? 4000 : 1500);
   };
-  if (role?.img && fail < 3 && !waiting) {
+  if (role?.img && fail < 3 && !waiting && !held) {
     const src = fail ? `${role.img.src}?r=${fail}` : role.img.src;
     return (
       <img key={src} className={`v3-ava v3-ava--${size} ${className}`} src={src} alt="" loading="lazy" decoding="async"
         width={role.img.w} height={role.img.h} draggable="false" style={style} onError={onError} ref={markLoaded} onLoad={(e) => { e.currentTarget.dataset.ok = ""; }} />
     );
   }
-  if (!rolesCache || waiting) return <span className={`v3-ava v3-ava--${size} v3-ava--loading ${className}`} style={{ "--fc": f.color, ...style }} aria-hidden="true" />;
+  if (!rolesCache || waiting || held) return <span className={`v3-ava v3-ava--${size} v3-ava--loading ${className}`} style={{ "--fc": f.color, ...style }} aria-hidden="true" />;
   return <span className={`v3-ava v3-ava--${size} v3-ava--mono ${className}`} style={{ "--fc": f.color, ...style }} aria-hidden="true">{f.name[0]}</span>;
 }
 

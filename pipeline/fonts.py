@@ -141,13 +141,9 @@ print(f"字体：宋体、黑体各 {len(slices)} 片（{len(ranked)} 字），�
 html = ROOT / "index.html"
 txt = html.read_text(encoding="utf-8")
 new = __import__("re").sub(r'href="/fonts/hms-latin[^"]*\.woff2"', f'href="/fonts/{latin_name}"', txt)
-# 首屏宋体片（第 0 片）同样预加载：和 HTML 并行下载，不用等 CSS 解析完、文字排版时才发现要它。
-serif0 = next(f[0] for f in faces if f[0].startswith("hms-serif-0."))
-pre = f'<link rel="preload" href="/fonts/{serif0}" as="font" type="font/woff2" crossorigin />'
-if "/fonts/hms-serif-0" in new:
-    new = __import__("re").sub(r'<link rel="preload" href="/fonts/hms-serif-0[^"]*\.woff2"[^>]*>', pre, new)
-else:
-    new = __import__("re").sub(r'(<link rel="preload" href="/fonts/hms-latin[^>]*>)', lambda m: m.group(1) + "\n    " + pre, new)
+# 首屏宋体片（第 0 片，约 170KB）不预加载：预加载会让它和主程序脚本抢带宽，慢网下走势图晚出约 1 秒。
+# 现在等页面用到时再下（font-display: swap，先用系统宋体显示）；首屏仍然只下这一片。旧的预加载链接在这里顺手删掉。
+new = __import__("re").sub(r'\n\s*<link rel="preload" href="/fonts/hms-serif-0[^"]*\.woff2"[^>]*>', "", new)
 if new != txt:
     html.write_text(new, encoding="utf-8")
     print("index.html 的西文字体预加载已更新为", latin_name)
