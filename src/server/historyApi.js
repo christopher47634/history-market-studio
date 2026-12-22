@@ -22,11 +22,19 @@ const headers = {
   etag: CATALOG_ETAG,
 };
 
+// 出错的响应不带 ETag、不进缓存：否则 404 / 400 会被 CDN 留住，或被条件请求当成「没变化」。
+const { etag: _etag, ...uncachedHeaders } = { ...headers, "cache-control": "no-store" };
 const json = (body, status = 200, extraHeaders = {}) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { ...headers, ...extraHeaders },
+    headers: { ...(status < 400 ? headers : uncachedHeaders), ...extraHeaders },
   });
+
+// If-None-Match 用弱比较，可以是逗号分隔的列表或 *（RFC 9110 §13.1.2）。
+const opaqueTag = (value) => value.trim().replace(/^W\//, "");
+const matchesEtag = (header) =>
+  header !== null &&
+  header.split(",").some((tag) => tag.trim() === "*" || opaqueTag(tag) === opaqueTag(CATALOG_ETAG));
 
 const compactFigure = (figure) => ({
   id: figure.id,
@@ -69,7 +77,18 @@ const apiMeta = () => ({
 const normalizeText = (value) =>
   String(value || "").normalize("NFKC").trim().toLocaleLowerCase("zh-CN");
 
-const searchableText = (figure) =>
+// 每人的可检索文本只拼一次（数据在进程内不变），避免每次请求为 300 人重新拼接全部事件文本。
+const searchableCache = new WeakMap();
+const MAX_QUERY_LENGTH = 64;
+const searchableText = (figure) => {
+  let text = searchableCache.get(figure);
+  if (text === undefined) {
+    text = buildSearchableText(figure);
+    searchableCache.set(figure, text);
+  }
+  return text;
+};
+const buildSearchableText = (figure) =>
   normalizeText(
     [
       figure.name,
@@ -98,7 +117,7 @@ function getPair(url) {
   return { left, right };
 }
 
-export async function handleHistoryApi(request) {
+async function routeHistoryApi(request) {
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/api/")) return null;
 
@@ -115,14 +134,6 @@ export async function handleHistoryApi(request) {
 
   if (!["GET", "HEAD"].includes(request.method)) {
     return json({ error: "method_not_allowed" }, 405, { allow: "GET, HEAD, OPTIONS" });
-  }
-
-  if (
-    request.method === "GET" &&
-    url.pathname !== "/api/health" &&
-    request.headers.get("if-none-match") === CATALOG_ETAG
-  ) {
-    return new Response(null, { status: 304, headers });
   }
 
   if (url.pathname === "/api/health") {
@@ -147,7 +158,11 @@ export async function handleHistoryApi(request) {
         400,
       );
     }
-    const query = normalizeText(url.searchParams.get("q"));
+    const rawQuery = url.searchParams.get("q") || "";
+    if (rawQuery.length > MAX_QUERY_LENGTH) {
+      return json({ error: "query_too_long", message: `q 最长 ${MAX_QUERY_LENGTH} 个字符` }, 400);
+    }
+    const query = normalizeText(rawQuery);
     const period = normalizeText(url.searchParams.get("period"));
     const dynasty = normalizeText(url.searchParams.get("dynasty"));
     const domain = normalizeText(url.searchParams.get("domain"));
@@ -194,7 +209,12 @@ export async function handleHistoryApi(request) {
   }
 
   if (url.pathname.startsWith("/api/figures/")) {
-    const id = decodeURIComponent(url.pathname.slice("/api/figures/".length));
+    let id;
+    try {
+      id = decodeURIComponent(url.pathname.slice("/api/figures/".length));
+    } catch {
+      return json({ error: "invalid_path_encoding" }, 400);
+    }
     const figure = figureById[id];
     return figure
       ? json({ meta: apiMeta(), figure })
@@ -237,4 +257,25 @@ export async function handleHistoryApi(request) {
   }
 
   return json({ error: "api_route_not_found" }, 404, { "cache-control": "no-store" });
+}
+
+// 对外入口：任何未预料的异常都返回 JSON 500，不让 worker 直接抛出。
+export async function handleHistoryApi(request) {
+  try {
+    const response = await routeHistoryApi(request);
+    // 先走完路由和参数校验，只有本来就是 200 的可缓存响应才换成 304。
+    if (
+      response?.status === 200 &&
+      response.headers.get("cache-control") !== "no-store" &&
+      matchesEtag(request.headers.get("if-none-match"))
+    ) {
+      const kept = new Headers(response.headers);
+      kept.delete("content-type");
+      return new Response(null, { status: 304, headers: kept });
+    }
+    return response;
+  } catch (error) {
+    console.error("[history-api]", error);
+    return json({ error: "internal_error" }, 500, { "cache-control": "no-store" });
+  }
 }
