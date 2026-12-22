@@ -1,6 +1,6 @@
 // 补头像：中文维基条目首图不能用的人，依次再找
 //   1. 维基数据的「图像」（P18）、英文维基的条目首图——仍然只收 Commons 上的自由版权图片；
-//   2. 都没有，用百度百科词条的概述图（用户要求不留空）。百度百科图片没有标注许可，署名写明来源词条。
+//   2. 都没有就留空，前端显示姓氏字章。没有标注许可的图片（例如百科词条配图）一律不收。
 // 输出同 fetch-portraits.mjs：public/portraits/<id>.<ext> + data/v2/portraits.json 的 img（source 标明来源）。
 // 用法：node pipeline/fill-portraits.mjs [id...]   之后跑 python pipeline/roles.py
 import { readFile, writeFile } from "node:fs/promises";
@@ -59,28 +59,18 @@ async function fromWiki(f) {
   return null;
 }
 
-async function fromBaike(f) {
-  const key = store[f.id]?.title?.replace(/\s*\(.*\)$/, "") ?? f.name;
-  for (const k of [...new Set([f.name, key])]) {
-    const card = await json(`https://baike.baidu.com/api/openapi/BaikeLemmaCardApi?${new URLSearchParams({ scope: "103", format: "json", appid: "379020", bk_key: k, bk_length: "600" })}`).catch(() => null);
-    if (card?.image) return { url: card.image, file: null, page: card.url ?? `https://baike.baidu.com/item/${encodeURIComponent(k)}`, license: "百度百科词条图片（未标注许可）", artist: "百度百科", source: "baike", via: "百度百科", title: card.title ?? k };
-  }
-  return null;
-}
-
 for (const f of todo) {
-  let hit = await fromWiki(f).catch((e) => (console.log(`· ${f.name} 维基查询失败：${e.message}`), null));
-  if (!hit) hit = await fromBaike(f).catch(() => null);
-  if (!hit) { console.log(`✗ ${f.name}：哪里都没找到头像`); continue; }
-  const res = await fetch(hit.url, { headers: { ...UA, ...(hit.source === "baike" ? { Referer: "https://baike.baidu.com/" } : {}) }, signal: AbortSignal.timeout(30000) });
+  const hit = await fromWiki(f).catch((e) => (console.log(`· ${f.name} 维基查询失败：${e.message}`), null));
+  if (!hit) { console.log(`· ${f.name}：没有自由版权图片，用姓氏字章`); continue; }
+  const res = await fetch(hit.url, { headers: UA, signal: AbortSignal.timeout(30000) });
   if (!res.ok) { console.log(`✗ ${f.name}：下载失败 ${res.status}`); continue; }
   const type = res.headers.get("content-type") ?? "";
   const ext = /png/.test(type) ? "png" : /webp/.test(type) ? "webp" : /gif/.test(type) ? "gif" : "jpg";
   await writeFile(new URL(`${f.id}.${ext}`, IMG), Buffer.from(await res.arrayBuffer()));
-  store[f.id] = { ...(store[f.id] ?? { title: f.name, extract: "" }), img: { src: `portraits/${f.id}.${ext}`, file: hit.file, page: hit.page, license: hit.license, artist: hit.artist, source: hit.source, ...(hit.title ? { pageTitle: hit.title } : {}) } };
+  store[f.id] = { ...(store[f.id] ?? { title: f.name, extract: "" }), img: { src: `portraits/${f.id}.${ext}`, file: hit.file, page: hit.page, license: hit.license, artist: hit.artist, source: hit.source } };
   console.log(`✓ ${f.name}：${hit.via}${hit.file ? ` ${hit.file}（${hit.license}）` : ""}`);
   await writeFile(OUT, JSON.stringify(store, null, 1));
   await sleep(500);
 }
 const all = Object.values(store);
-console.log(`有头像 ${all.filter((x) => x.img).length} / ${figures.length}（其中百度百科 ${all.filter((x) => x.img?.source === "baike").length}）`);
+console.log(`有头像 ${all.filter((x) => x.img).length} / ${figures.length}`);

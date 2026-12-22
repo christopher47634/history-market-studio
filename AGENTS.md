@@ -118,10 +118,9 @@ Build app UI in `src/`. Keep `.openai/hosting.json`, `worker/index.js`, `scripts
   - 内容卡片是实底加细线，不叠大阴影。
   - 缓动不回弹。
   - 文字选中色、光标颜色、表单强调色都跟随主题。
-- 头像：缺图的人先查维基数据和英文维基上的自由许可图，找不到再到百度百科词条配图里人工挑，带水印的不用。对应脚本：
+- 头像：缺图的人先查维基数据和英文维基上的自由许可图，找不到就留空，前端显示姓氏字章。没有标注许可的图片（百科词条配图等）不收（2026-12-22 起，原有 41 张已清掉）。对应脚本：
   - pipeline/set-commons-portrait.mjs
-  - pipeline/set-baike-portraits.mjs
-  - work/baike-dl.mjs
+  - pipeline/fill-portraits.mjs
 
 ## 2026-10-19 朝代字体（用户：加古风，按人物所处年代用不同字体，但不能用甲骨文这类读不动的）
 
