@@ -117,6 +117,32 @@ test("supports indexed catalog search, pagination, facets and conditional cachin
   assert.equal(cached.status, 304);
 });
 
+test("a matching ETag never hides a 400 or 404", async () => {
+  const env = { ASSETS: { fetch: async () => new Response("missing", { status: 404 }) } };
+  const get = (path, etag, method = "GET") =>
+    worker.fetch(new Request(`https://example.test${path}`, { method, headers: etag ? { "if-none-match": etag } : {} }), env);
+  const etag = (await get("/api/index")).headers.get("etag");
+
+  for (const [path, status] of [
+    ["/api/missing", 404],
+    ["/api/figures/nobody", 404],
+    ["/api/figures/%E0%A4%A", 400],
+    ["/api/figures?limit=0", 400],
+    ["/api/compare?left=liubang&right=liubang", 400],
+  ]) {
+    const response = await get(path, etag);
+    assert.equal(response.status, status, path);
+    assert.equal(response.headers.get("etag"), null, path);
+    assert.equal(response.headers.get("cache-control"), "no-store", path);
+  }
+  for (const value of [etag, `"other", ${etag}`, etag.replace("W/", ""), "*"]) {
+    assert.equal((await get("/api/figures/liubang", value)).status, 304, value);
+  }
+  assert.equal((await get("/api/index", etag, "HEAD")).status, 304);
+  assert.equal((await get("/api/index", '"other"')).status, 200);
+  assert.equal((await get("/api/health", etag)).status, 200);
+});
+
 test("does not turn missing API or write requests into the app shell", async () => {
   let calls = 0;
   const missingApi = await worker.fetch(

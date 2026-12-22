@@ -9,8 +9,10 @@ const CHROME = [
   process.env.CHROME_PATH,
   "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "/usr/bin/google-chrome",
 ].find((p) => p && existsSync(p));
+if (!CHROME) throw new Error("找不到 Chrome：请安装，或用 CHROME_PATH 指定可执行文件");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

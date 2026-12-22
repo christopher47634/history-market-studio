@@ -22,11 +22,19 @@ const headers = {
   etag: CATALOG_ETAG,
 };
 
+// 出错的响应不带 ETag、不进缓存：否则 404 / 400 会被 CDN 留住，或被条件请求当成「没变化」。
+const { etag: _etag, ...uncachedHeaders } = { ...headers, "cache-control": "no-store" };
 const json = (body, status = 200, extraHeaders = {}) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { ...headers, ...extraHeaders },
+    headers: { ...(status < 400 ? headers : uncachedHeaders), ...extraHeaders },
   });
+
+// If-None-Match 用弱比较，可以是逗号分隔的列表或 *（RFC 9110 §13.1.2）。
+const opaqueTag = (value) => value.trim().replace(/^W\//, "");
+const matchesEtag = (header) =>
+  header !== null &&
+  header.split(",").some((tag) => tag.trim() === "*" || opaqueTag(tag) === opaqueTag(CATALOG_ETAG));
 
 const compactFigure = (figure) => ({
   id: figure.id,
@@ -126,14 +134,6 @@ async function routeHistoryApi(request) {
 
   if (!["GET", "HEAD"].includes(request.method)) {
     return json({ error: "method_not_allowed" }, 405, { allow: "GET, HEAD, OPTIONS" });
-  }
-
-  if (
-    request.method === "GET" &&
-    url.pathname !== "/api/health" &&
-    request.headers.get("if-none-match") === CATALOG_ETAG
-  ) {
-    return new Response(null, { status: 304, headers });
   }
 
   if (url.pathname === "/api/health") {
@@ -262,7 +262,18 @@ async function routeHistoryApi(request) {
 // 对外入口：任何未预料的异常都返回 JSON 500，不让 worker 直接抛出。
 export async function handleHistoryApi(request) {
   try {
-    return await routeHistoryApi(request);
+    const response = await routeHistoryApi(request);
+    // 先走完路由和参数校验，只有本来就是 200 的可缓存响应才换成 304。
+    if (
+      response?.status === 200 &&
+      response.headers.get("cache-control") !== "no-store" &&
+      matchesEtag(request.headers.get("if-none-match"))
+    ) {
+      const kept = new Headers(response.headers);
+      kept.delete("content-type");
+      return new Response(null, { status: 304, headers: kept });
+    }
+    return response;
   } catch (error) {
     console.error("[history-api]", error);
     return json({ error: "internal_error" }, 500, { "cache-control": "no-store" });
