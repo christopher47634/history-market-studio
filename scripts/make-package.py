@@ -51,8 +51,7 @@ counts["02-版本历史"] = 1
 pdir = OUT / "03-头像图片与出处"
 counts["03-头像图片与出处"] = copytree(ROOT / "public" / "portraits", pdir / "portraits")
 shutil.copy2(ROOT / "data" / "v2" / "portraits.json", pdir / "portraits.json")
-for f in ["pipeline/fetch-portraits.mjs", "pipeline/set-commons-portrait.mjs", "pipeline/set-baike-portraits.mjs", "pipeline/roles.py",
-          "work/baike-cands.mjs", "work/baike-dl.mjs", "work/cand-ids.json", "work/cand-sheet.py", "work/picks.json"]:
+for f in ["pipeline/fetch-portraits.mjs", "pipeline/set-commons-portrait.mjs", "pipeline/fill-portraits.mjs", "pipeline/roles.py"]:
     if (ROOT / f).exists():
         shutil.copy2(ROOT / f, pdir / pathlib.Path(f).name)
 records = json.loads((ROOT / "data" / "v2" / "portraits.json").read_text(encoding="utf-8"))
@@ -65,7 +64,7 @@ with open(pdir / "头像出处清单.csv", "w", encoding="utf-8-sig", newline=""
             w.writerow([pid, r.get("title"), "", "（没有头像）", "", "", "", ""])
             continue
         webp = pdir / "portraits" / (pathlib.Path(i["src"]).stem + ".webp")
-        w.writerow([pid, r.get("title"), i["src"], "百度百科" if i.get("source") == "baike" else "维基共享资源",
+        w.writerow([pid, r.get("title"), i["src"], "维基共享资源",
                     i.get("page", ""), i.get("artist", ""), i.get("license", ""), "是" if webp.exists() else "否"])
 
 counts["04-字体源文件"] = copytree(FONTS_SRC, OUT / "04-字体源文件") if FONTS_SRC.exists() else 0

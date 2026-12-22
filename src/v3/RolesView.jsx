@@ -171,9 +171,7 @@ function FullCard({ f, role, onClose, onAdd, onSolo, tray, morphed }) {
           <Avatar f={f} role={role} size="xl" vt="role-portrait" />
           {role?.img && (
             <p className="v3-full__credit">
-              {role.img.source === "baike"
-                ? <>头像：来自<a href={role.img.page} target="_blank" rel="noreferrer">百度百科「{role.img.pageTitle ?? f.name}」</a>词条（未标注许可）</>
-                : <>头像：<a href={role.img.page} target="_blank" rel="noreferrer">{role.img.artist}</a>，{role.img.license}，来自 Wikimedia Commons</>}
+              头像：<a href={role.img.page} target="_blank" rel="noreferrer">{role.img.artist}</a>，{role.img.license}，来自 Wikimedia Commons{role.img.edit ? `（${role.img.edit}）` : ""}
             </p>
           )}
           <div className="v3-full__stats">
